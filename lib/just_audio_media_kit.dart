@@ -114,6 +114,23 @@ class JustAudioMediaKit extends JustAudioPlatform {
     return player;
   }
 
+  /// Marks the current media as intentionally cancelled (e.g. when the player
+  /// switches tracks and aborts its proxy streaming). Errors emitted while the
+  /// cancelled media is being torn down are treated as expected rather than
+  /// fatal; the next [MediaKitPlayer.load] clears the state.
+  static void cancelCurrentPlayback() {
+    final instance = JustAudioPlatform.instance;
+    if (instance is JustAudioMediaKit) {
+      instance._cancelCurrentPlayback();
+    }
+  }
+
+  void _cancelCurrentPlayback() {
+    for (final player in _players.values) {
+      player.cancelCurrentMedia();
+    }
+  }
+
   @override
   Future<DisposePlayerResponse> disposePlayer(
       DisposePlayerRequest request) async {

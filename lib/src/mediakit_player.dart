@@ -34,6 +34,16 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   Duration? _duration;
   bool _playing = false;
   bool _mediaOpened = false;
+
+  /// Set when the current media is intentionally cancelled (track switch).
+  /// Teardown errors from mpv are expected in that state and must not be
+  /// reported to just_audio as playback failures.
+  bool _mediaCancelled = false;
+
+  void cancelCurrentMedia() {
+    _mediaCancelled = true;
+  }
+
   int? _errorCode;
   String? _errorMessage;
   Completer<Duration?>? _loadCompleter;
@@ -154,6 +164,10 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         _updatePlaybackEvent();
       }),
       _player.stream.error.listen((error) {
+        if (_mediaCancelled) {
+          _logger.info('Ignoring teardown error for cancelled media: $error');
+          return;
+        }
         // Recoverable media errors (e.g. "Error decoding audio."): mpv has
         // already skipped the damaged packet and continues playing. Turning
         // these into `idle` would make just_audio dispose the platform player
@@ -265,6 +279,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     }
 
     _mediaOpened = false;
+    _mediaCancelled = false;
     _currentIndex = request.initialIndex ?? 0;
     _bufferedPosition = Duration.zero;
     _position = Duration.zero;
