@@ -4,6 +4,7 @@ import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:logging/logging.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:just_audio_media_kit/src/buffering_state.dart';
 import 'package:just_audio_media_kit/src/error_classification.dart';
 import 'set_property.dart';
 
@@ -89,26 +90,23 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         _updatePlaybackEvent();
       }),
       _player.stream.buffering.listen((isBuffering) {
-        final start = _currentMedia?.start;
-        if (!isBuffering && start != null && _bufferedPosition <= start) {
-          // Not ready yet, will be triggered by _player.stream.buffer
-          return;
+        final start = _currentMedia?.start ?? Duration.zero;
+        final previousState = _processingState;
+        _processingState = resolveBufferingState(
+          current: previousState,
+          isBuffering: isBuffering,
+          mediaOpened: _mediaOpened,
+          bufferedPosition: _bufferedPosition,
+          start: start,
+        );
+        if (previousState == ProcessingStateMessage.loading &&
+            _processingState == ProcessingStateMessage.ready &&
+            _loadCompleter?.isCompleted != true) {
+          _loadCompleter?.complete(_duration);
         }
-        if (_processingState == ProcessingStateMessage.loading) {
-          if (!isBuffering && _mediaOpened) {
-            _processingState = ProcessingStateMessage.ready;
-            if (_loadCompleter?.isCompleted != true) {
-              _loadCompleter?.complete(_duration);
-            }
-          }
-        } else if (_processingState != ProcessingStateMessage.completed ||
-            isBuffering) {
-          _processingState = isBuffering
-              ? ProcessingStateMessage.buffering
-              : ProcessingStateMessage.ready;
-          if (_duration == null) {
-            _updateDuration(_player.state.duration);
-          }
+        if (_duration == null &&
+            _processingState != ProcessingStateMessage.loading) {
+          _updateDuration(_player.state.duration);
         }
         _errorCode = null;
         _errorMessage = null;
@@ -116,15 +114,23 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       }),
       _player.stream.buffer.listen((buffer) {
         _bufferedPosition = buffer;
-        // Detect ready for clipping audio source
-        final start = _currentMedia?.start;
-        if (!_player.state.buffering &&
-            _mediaOpened &&
-            start != null &&
-            _bufferedPosition > start) {
-          _processingState = ProcessingStateMessage.ready;
-          if (_loadCompleter?.isCompleted != true) {
-            _loadCompleter?.complete(_duration);
+        // Complete the ready transition once the demuxer cache actually holds
+        // playable media. `buffering` may have been lifted earlier while mpv
+        // had only parsed the container metadata.
+        final start = _currentMedia?.start ?? Duration.zero;
+        if (hasPlayableBuffer(
+          isBuffering: _player.state.buffering,
+          mediaOpened: _mediaOpened,
+          bufferedPosition: _bufferedPosition,
+          start: start,
+        )) {
+          if (_processingState == ProcessingStateMessage.loading) {
+            _processingState = ProcessingStateMessage.ready;
+            if (_loadCompleter?.isCompleted != true) {
+              _loadCompleter?.complete(_duration);
+            }
+          } else if (_processingState == ProcessingStateMessage.buffering) {
+            _processingState = ProcessingStateMessage.ready;
           }
         }
         _updatePlaybackEvent();
