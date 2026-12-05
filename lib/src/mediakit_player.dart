@@ -37,6 +37,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   int? _errorCode;
   String? _errorMessage;
   Completer<Duration?>? _loadCompleter;
+  int _loadGeneration = 0;
 
   /// The index that's currently playing
   int _currentIndex = 0;
@@ -159,8 +160,8 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         // and silence the rest of the track.
         if (JustAudioMediaKit.ignoreDecodeErrors &&
             isRecoverableMediaError(error)) {
-          _logger.warning(
-              'Recoverable media error (playback continues): $error');
+          _logger
+              .warning('Recoverable media error (playback continues): $error');
           return;
         }
         final errorUri = RegExp(r'Failed to open (.*)\.').firstMatch(error)?[1];
@@ -248,8 +249,22 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     _logger.finest('load(${request.toMap()})');
+
+    // A new load supersedes any in-flight one. Complete the previous
+    // completer immediately so the abandoned just_audio activation chain can
+    // unwind (its interruption check throws) instead of waiting forever for
+    // media that will never be demuxed.
+    final loadStopwatch = Stopwatch()..start();
+    final previousCompleter = _loadCompleter;
+    final loadCompleter = _loadCompleter = Completer<Duration?>();
+    final generation = ++_loadGeneration;
+    if (previousCompleter != null && !previousCompleter.isCompleted) {
+      previousCompleter.complete(_duration);
+      // ignore: avoid_print
+      print('MediaKitPlayer: superseded load generation=${generation - 1}');
+    }
+
     _mediaOpened = false;
-    _loadCompleter = Completer();
     _currentIndex = request.initialIndex ?? 0;
     _bufferedPosition = Duration.zero;
     _position = Duration.zero;
@@ -259,6 +274,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     _errorMessage = null;
     _updatePlaybackEvent();
 
+    final openStopwatch = Stopwatch()..start();
     if (request.audioSourceMessage is ConcatenatingAudioSourceMessage) {
       final audioSource =
           request.audioSourceMessage as ConcatenatingAudioSourceMessage;
@@ -266,12 +282,28 @@ class MediaKitPlayer extends AudioPlayerPlatform {
           audioSource.children.map(_convertAudioSourceIntoMediaKit).toList(),
           index: _currentIndex);
 
+      if (generation != _loadGeneration) {
+        return LoadResponse(duration: null);
+      }
       await _player.open(playable, play: _playing);
     } else {
       final playable =
           _convertAudioSourceIntoMediaKit(request.audioSourceMessage);
       _logger.finest('playable is ${playable.toString()}');
+      if (generation != _loadGeneration) {
+        return LoadResponse(duration: null);
+      }
       await _player.open(playable, play: _playing);
+    }
+    openStopwatch.stop();
+    // ignore: avoid_print
+    print(
+      'MediaKitPlayer: load generation=$generation '
+      'open=${openStopwatch.elapsedMilliseconds}ms',
+    );
+
+    if (generation != _loadGeneration) {
+      return LoadResponse(duration: null);
     }
     _mediaOpened = true;
 
@@ -280,7 +312,12 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     }
 
     _updatePlaybackEvent();
-    final duration = await _loadCompleter?.future;
+    final duration = await loadCompleter.future;
+    // ignore: avoid_print
+    print(
+      'MediaKitPlayer: load generation=$generation '
+      'ready=${loadStopwatch.elapsedMilliseconds}ms',
+    );
     return LoadResponse(duration: duration);
   }
 
