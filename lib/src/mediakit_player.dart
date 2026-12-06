@@ -41,7 +41,15 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   /// reported to just_audio as playback failures.
   bool _mediaCancelled = false;
 
-  void cancelCurrentMedia() {
+  /// URIs of the media loaded into this player. Used to scope cancellation to
+  /// the platform that actually owns the retiring track.
+  List<String> _mediaUris = const [];
+
+  void cancelCurrentMedia({String? uriFragment}) {
+    if (!matchesUriFragment(_mediaUris, uriFragment)) {
+      return;
+    }
+
     _mediaCancelled = true;
 
     // Its proxy streams are about to be aborted, so this load will never
@@ -270,6 +278,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     _logger.finest('load(${request.toMap()})');
+    _mediaUris = _collectMediaUris(request.audioSourceMessage);
 
     // A new load supersedes any in-flight one. Complete the previous
     // completer immediately so the abandoned just_audio activation chain can
@@ -475,9 +484,24 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     _streamSubscriptions.clear();
   }
 
+  /// Collects the URI of [audioSource] and all of its descendants.
+  List<String> _collectMediaUris(AudioSourceMessage audioSource) {
+    if (audioSource is UriAudioSourceMessage) {
+      return [audioSource.uri];
+    }
+    if (audioSource is ClippingAudioSourceMessage) {
+      return _collectMediaUris(audioSource.child);
+    }
+    if (audioSource is ConcatenatingAudioSourceMessage) {
+      return [
+        for (final child in audioSource.children) ..._collectMediaUris(child),
+      ];
+    }
+    return const [];
+  }
+
   /// Converts an [AudioSourceMessage] into a [Media] for playback
-  Media _convertAudioSourceIntoMediaKit(AudioSourceMessage audioSource) {
-    switch (audioSource) {
+  Media _convertAudioSourceIntoMediaKit(AudioSourceMessage audioSource) {    switch (audioSource) {
       case final UriAudioSourceMessage uriSource:
         return Media(uriSource.uri, httpHeaders: audioSource.headers);
 

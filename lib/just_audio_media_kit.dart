@@ -118,16 +118,20 @@ class JustAudioMediaKit extends JustAudioPlatform {
   /// switches tracks and aborts its proxy streaming). Errors emitted while the
   /// cancelled media is being torn down are treated as expected rather than
   /// fatal; the next [MediaKitPlayer.load] clears the state.
-  static void cancelCurrentPlayback() {
+  ///
+  /// When [uriFragment] is provided, only players whose loaded media URI
+  /// contains it are affected, so aborting a retired track cannot cancel the
+  /// track that is currently loading.
+  static void cancelCurrentPlayback({String? uriFragment}) {
     final instance = JustAudioPlatform.instance;
     if (instance is JustAudioMediaKit) {
-      instance._cancelCurrentPlayback();
+      instance._cancelCurrentPlayback(uriFragment: uriFragment);
     }
   }
 
-  void _cancelCurrentPlayback() {
+  void _cancelCurrentPlayback({String? uriFragment}) {
     for (final player in _players.values) {
-      player.cancelCurrentMedia();
+      player.cancelCurrentMedia(uriFragment: uriFragment);
     }
   }
 

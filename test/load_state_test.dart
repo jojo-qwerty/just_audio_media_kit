@@ -59,4 +59,26 @@ void main() {
       expect(state.cancel(null), isFalse);
     });
   });
+
+  group('matchesUriFragment', () {
+    const uris = [
+      'http://127.0.0.1:5000/audio/abc123.m4a',
+      'http://127.0.0.1:5000/audio/def456.m4a',
+    ];
+
+    test('matches the media that owns the retiring track', () {
+      expect(matchesUriFragment(uris, 'abc123'), isTrue);
+      expect(matchesUriFragment(uris, 'def456'), isTrue);
+    });
+
+    test('does not match a track loaded into another player', () {
+      expect(matchesUriFragment(uris, 'ffffff'), isFalse);
+      expect(matchesUriFragment(const [], 'abc123'), isFalse);
+    });
+
+    test('a null fragment targets every player', () {
+      expect(matchesUriFragment(uris, null), isTrue);
+      expect(matchesUriFragment(const [], null), isTrue);
+    });
+  });
 }

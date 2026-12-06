@@ -1,5 +1,14 @@
 import 'dart:async';
 
+/// Whether cancelling the track identified by [uriFragment] applies to a
+/// player that currently holds [mediaUris].
+///
+/// A null fragment targets every player (used for global teardown).
+bool matchesUriFragment(Iterable<String> mediaUris, String? uriFragment) {
+  if (uriFragment == null) return true;
+  return mediaUris.any((uri) => uri.contains(uriFragment));
+}
+
 /// Tracks the in-flight load of a [MediaKitPlayer].
 ///
 /// just_audio waits for `load()` to settle before an interrupted activation
