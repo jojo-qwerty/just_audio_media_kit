@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:just_audio_media_kit/src/buffering_state.dart';
 import 'package:just_audio_media_kit/src/error_classification.dart';
+import 'package:just_audio_media_kit/src/load_state.dart';
 import 'set_property.dart';
 
 /// An [AudioPlayerPlatform] which wraps `package:media_kit`'s [Player]
@@ -42,12 +43,21 @@ class MediaKitPlayer extends AudioPlayerPlatform {
 
   void cancelCurrentMedia() {
     _mediaCancelled = true;
+
+    // Its proxy streams are about to be aborted, so this load will never
+    // finish on its own. Settle the completer and leave the loading state,
+    // otherwise just_audio keeps waiting for a platform being torn down.
+    if (!_loadState.cancel(_duration)) return;
+    _mediaOpened = false;
+    _processingState = ProcessingStateMessage.idle;
+    _errorCode = null;
+    _errorMessage = null;
+    _updatePlaybackEvent();
   }
 
   int? _errorCode;
   String? _errorMessage;
-  Completer<Duration?>? _loadCompleter;
-  int _loadGeneration = 0;
+  final _loadState = TrackLoadState();
 
   /// The index that's currently playing
   int _currentIndex = 0;
@@ -111,9 +121,8 @@ class MediaKitPlayer extends AudioPlayerPlatform {
           start: start,
         );
         if (previousState == ProcessingStateMessage.loading &&
-            _processingState == ProcessingStateMessage.ready &&
-            _loadCompleter?.isCompleted != true) {
-          _loadCompleter?.complete(_duration);
+            _processingState == ProcessingStateMessage.ready) {
+          _loadState.complete(_duration);
         }
         if (_duration == null &&
             _processingState != ProcessingStateMessage.loading) {
@@ -137,9 +146,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
         )) {
           if (_processingState == ProcessingStateMessage.loading) {
             _processingState = ProcessingStateMessage.ready;
-            if (_loadCompleter?.isCompleted != true) {
-              _loadCompleter?.complete(_duration);
-            }
+            _loadState.complete(_duration);
           } else if (_processingState == ProcessingStateMessage.buffering) {
             _processingState = ProcessingStateMessage.ready;
           }
@@ -269,14 +276,8 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     // unwind (its interruption check throws) instead of waiting forever for
     // media that will never be demuxed.
     final loadStopwatch = Stopwatch()..start();
-    final previousCompleter = _loadCompleter;
-    final loadCompleter = _loadCompleter = Completer<Duration?>();
-    final generation = ++_loadGeneration;
-    if (previousCompleter != null && !previousCompleter.isCompleted) {
-      previousCompleter.complete(_duration);
-      // ignore: avoid_print
-      print('MediaKitPlayer: superseded load generation=${generation - 1}');
-    }
+    final generation = _loadState.begin(_duration);
+    final loadFuture = _loadState.future!;
 
     _mediaOpened = false;
     _mediaCancelled = false;
@@ -297,7 +298,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
           audioSource.children.map(_convertAudioSourceIntoMediaKit).toList(),
           index: _currentIndex);
 
-      if (generation != _loadGeneration) {
+      if (!_loadState.isCurrent(generation)) {
         return LoadResponse(duration: null);
       }
       await _player.open(playable, play: _playing);
@@ -305,7 +306,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       final playable =
           _convertAudioSourceIntoMediaKit(request.audioSourceMessage);
       _logger.finest('playable is ${playable.toString()}');
-      if (generation != _loadGeneration) {
+      if (!_loadState.isCurrent(generation)) {
         return LoadResponse(duration: null);
       }
       await _player.open(playable, play: _playing);
@@ -317,7 +318,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
       'open=${openStopwatch.elapsedMilliseconds}ms',
     );
 
-    if (generation != _loadGeneration) {
+    if (!_loadState.isCurrent(generation)) {
       return LoadResponse(duration: null);
     }
     _mediaOpened = true;
@@ -327,7 +328,7 @@ class MediaKitPlayer extends AudioPlayerPlatform {
     }
 
     _updatePlaybackEvent();
-    final duration = await loadCompleter.future;
+    final duration = await loadFuture;
     // ignore: avoid_print
     print(
       'MediaKitPlayer: load generation=$generation '
@@ -464,6 +465,8 @@ class MediaKitPlayer extends AudioPlayerPlatform {
   Future<void> release() async {
     _logger.info('releasing player resources');
     _mediaOpened = false;
+    // Never leave a load waiting after the platform is disposed.
+    _loadState.cancel(_duration);
     await _player.dispose();
     // cancel all stream subscriptions
     for (final StreamSubscription subscription in _streamSubscriptions) {
